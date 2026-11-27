@@ -1,7 +1,7 @@
 # Demo DevOps Python
 
-API de usuarios construida con Django y Django REST Framework. Esta fase prepara
-la configuración de la aplicación y su ejecución WSGI para futuros contenedores.
+API de usuarios construida con Django y Django REST Framework. Incluye ejecución
+local y una imagen de contenedor con Gunicorn, además de PostgreSQL con Compose.
 
 ## Requisitos
 
@@ -113,8 +113,175 @@ stderr. Las migraciones se ejecutan una vez antes de iniciar los procesos WSGI.
 El número de workers debe ajustarse a CPU, memoria y conexiones disponibles.
 
 La entrega de estáticos del administrador, TLS y la configuración del proxy se
-resolverán durante el despliegue. Esta fase no introduce Docker, CI/CD,
-manifiestos Kubernetes ni Terraform.
+resolverán durante el despliegue. Esta fase no introduce CI/CD, manifiestos
+Kubernetes ni Terraform.
+
+## Docker y Compose
+
+Ejecutar los comandos de esta sección desde la carpeta que contiene `manage.py`,
+`Dockerfile` y `compose.yaml`. Se necesita Docker en ejecución y Compose v2 con
+soporte para `--wait`.
+
+La imagen usa dos etapas basadas en `python:3.11-slim-bookworm`: una instala solo
+`requirements.txt` en un entorno virtual y la otra recibe ese entorno y el código.
+Los cambios de código reutilizan la capa de dependencias. Se requieren ruedas
+binarias para evitar instalar compiladores. La etiqueta fija Python 3.11 y Debian
+Bookworm y permite recibir sus parches al reconstruir con `--pull`.
+
+Gunicorn arranca directamente con dos workers y escucha en el puerto 8000, como
+usuario UID/GID `10001`. El código y las dependencias son propiedad de root y el
+usuario de ejecución no puede modificarlos. `.dockerignore` excluye credenciales,
+entornos locales, bases de datos, pruebas, documentación y cachés. No se envían
+secretos como argumentos de construcción ni se incluye `.env` en la imagen.
+
+Compose define exactamente dos servicios:
+
+- `web`: Django y Gunicorn; publica `127.0.0.1:8000`, tiene filesystem de solo
+  lectura, `/tmp` temporal escribible, todas las capacidades Linux retiradas y
+  `no-new-privileges`.
+- `db`: PostgreSQL `18.7-bookworm`, sin puerto publicado al host. El volumen
+  `postgres_data` se monta en `/var/lib/postgresql`, la ruta para PostgreSQL 18.
+
+La red `backend` es interna y contiene ambos servicios. PostgreSQL solamente
+pertenece a esa red. `web` también usa `frontend` para permitir la publicación de
+su puerto. No se montan el código local ni archivos de credenciales en los
+servicios habituales.
+
+### Preparar las variables
+
+Crear `.env` desde `.env.example` solo si no existe. Si ya existe, agregar las
+variables faltantes sin sustituir las actuales:
+
+```bash
+if [ ! -f .env ]; then cp .env.example .env; fi
+python3 -c 'import secrets; print(secrets.token_urlsafe(64))'
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Guardar el primer valor en `DJANGO_SECRET_KEY` y el segundo en
+`POSTGRES_PASSWORD`. Mantener `POSTGRES_DB=devsu`, `POSTGRES_USER=devsu` y
+`APP_PORT=8000`, o ajustar los valores según el entorno. `.env` está ignorado por
+Git; `.env.example` deja ambos secretos vacíos. Compose falla si falta una clave
+obligatoria. Las variables exportadas en el proceso tienen prioridad sobre `.env`.
+
+La contraseña de PostgreSQL debe ser URL-safe porque Compose construye
+`DATABASE_URL` con esos valores y el hostname `db`. El generador indicado cumple
+ese requisito; Compose no codifica caracteres especiales de contraseñas. En
+Compose, `DATABASE_URL` se construye explícitamente y sustituye el valor usado
+para ejecución nativa. Conservar `127.0.0.1` en `DJANGO_ALLOWED_HOSTS`, porque los
+health checks consultan ese host. `APP_PORT` solo cambia el puerto publicado en el
+Mac; dentro del contenedor se mantiene 8000.
+
+Este Compose está destinado al entorno local. La imagen oficial crea el usuario
+`POSTGRES_USER` como superusuario de inicialización; aquí se reutiliza para
+mantener dos servicios sin scripts adicionales. El despliegue productivo deberá
+separar los permisos del usuario de aplicación. Las credenciales no deben
+compartirse con entornos reales. Cambiar `POSTGRES_PASSWORD` en `.env` no cambia
+la contraseña de una base ya inicializada en el volumen.
+
+### Construir, migrar y levantar
+
+```bash
+docker compose config --quiet
+docker compose build --pull web
+docker compose up -d --wait db
+docker compose run --rm --no-deps web python manage.py migrate --noinput
+docker compose up -d --wait web
+docker compose ps
+```
+
+Las migraciones son un paso explícito y único antes de levantar o actualizar los
+procesos web. No se ejecutan desde `CMD`, entrypoint ni desde cada worker o
+réplica. Si la migración falla, detener el procedimiento y resolver el error antes
+de levantar `web`. Serializar este paso por despliegue; no lanzar dos comandos de
+migración simultáneos. `--no-deps` evita iniciar otros servicios desde ese comando
+y `--rm` elimina el contenedor temporal cuando termina.
+
+### Verificar y operar
+
+```bash
+curl -i http://127.0.0.1:8000/health/live/
+curl -i http://127.0.0.1:8000/health/ready/
+curl -i http://127.0.0.1:8000/api/users/
+curl -i -H 'Content-Type: application/json' \
+  -d '{"dni":"DOCKER0001","name":"Docker Example"}' \
+  http://127.0.0.1:8000/api/users/
+docker compose logs --tail=50 web db
+docker compose exec web id
+```
+
+El Dockerfile comprueba liveness con Python, sin instalar curl. Compose comprueba
+readiness para `web` y usa `pg_isready` por TCP para `db`; espera que PostgreSQL
+esté sano antes de iniciar Django. `/health/ready/` comprueba conexión, no el
+esquema: ejecutar las migraciones sigue siendo obligatorio. Si la base cae,
+liveness continúa en `200` y readiness devuelve `503`. Un estado `unhealthy` no
+reinicia por sí solo el contenedor ni retira automáticamente el puerto publicado
+por Compose.
+
+Las pruebas se excluyen de la imagen productiva. Para ejecutar la suite contra el
+PostgreSQL de Compose, montarlas temporalmente en modo de solo lectura:
+
+```bash
+docker compose run --rm --no-deps \
+  --volume "$PWD/api/tests.py:/app/api/tests.py:ro" \
+  --volume "$PWD/demo/test_health.py:/app/demo/test_health.py:ro" \
+  --volume "$PWD/demo/test_settings.py:/app/demo/test_settings.py:ro" \
+  web python manage.py test --verbosity 2 --noinput
+```
+
+Para detener los servicios y conservar los datos:
+
+```bash
+docker compose down
+```
+
+Solo cuando se quiera borrar deliberadamente la base local y sus datos:
+
+```bash
+docker compose down --volumes
+```
+
+### Construcción para AMD64 y ARM64
+
+El Dockerfile no fija arquitectura. La misma definición construye imágenes
+`linux/amd64` y `linux/arm64`; cada variante instala sus propias ruedas Psycopg.
+Compose selecciona la arquitectura del equipo automáticamente.
+
+Para construir un archivo OCI con ambas variantes, sin publicar en un registry:
+
+```bash
+docker buildx create --name devsu-multiarch --driver docker-container
+docker buildx build --builder devsu-multiarch \
+  --platform linux/amd64,linux/arm64 \
+  --tag devsu-demo:multiarch \
+  --output type=oci,dest=/tmp/devsu-demo.oci.tar .
+docker buildx rm devsu-multiarch
+```
+
+Crear ese builder solo la primera vez, o reutilizar uno existente que soporte
+ambas arquitecturas. El archivo OCI contiene un índice con ambas imágenes; no se
+carga automáticamente en el almacén clásico de Docker. El arranque local usa la
+imagen nativa creada por `docker compose build`. En macOS ARM64, construir o
+ejecutar AMD64 utiliza emulación.
+
+### Resultados de la validación Docker
+
+| Comprobación | Resultado |
+| --- | --- |
+| Construcción `linux/arm64` y `linux/amd64` | Ambas correctas; también se generó un archivo OCI con las dos variantes. |
+| Suite dentro de la imagen ARM64 con PostgreSQL 18.7 | 32 pruebas correctas. |
+| Suite dentro de la imagen AMD64 mediante emulación | 32 pruebas correctas con PostgreSQL. |
+| Usuario y contenido de imagen | UID/GID `10001`; sin `.env`, tests ni herramientas de desarrollo. |
+| Restricciones de ejecución | Filesystem de web de solo lectura, `/tmp` temporal, capacidades retiradas y red backend interna. |
+| API HTTP | GET, POST, PUT, PATCH y DELETE correctos; duplicados `400` e inexistentes `404`. |
+| Health checks | Ambos servicios `healthy`; al detener PostgreSQL, liveness `200`, readiness `503` y web pasa a `unhealthy`. |
+| Recuperación y persistencia | Readiness vuelve a `200`; un usuario persiste después de `compose down` y recrear los contenedores sin borrar el volumen. |
+| Comprobación de Dockerfile y dependencias | Sin advertencias de BuildKit ni conflictos de pip. |
+
+Se usaron credenciales temporales fuera del repositorio y un proyecto Compose
+aislado. El código Python, las dependencias y el `.env` existente permanecieron
+intactos. Las migraciones se ejecutaron desde un contenedor temporal una sola vez
+antes del arranque web, sin modificar el comando normal de Gunicorn.
 
 ## API y contrato original
 
@@ -194,7 +361,7 @@ PostgreSQL, definir `DATABASE_URL` y utilizar un usuario de pruebas con permiso
 `pyproject.toml` configura Ruff para Python 3.11 y cobertura de líneas y ramas
 para `api` y `demo`, excluyendo los propios tests y las migraciones generadas.
 
-### Resultados de esta fase
+### Resultados de la preparación Django
 
 Validación realizada en macOS ARM64 con Python 3.11.7:
 
@@ -244,6 +411,10 @@ Fuentes:
   [instalación de Psycopg](https://www.psycopg.org/psycopg3/docs/basic/install.html).
 - [Ruff](https://pypi.org/project/ruff/0.17.6/) y
   [Coverage.py](https://pypi.org/project/coverage/7.17.5/).
+- [Construcción multi-stage](https://docs.docker.com/build/building/multi-stage/),
+  [multi-plataforma](https://docs.docker.com/build/building/multi-platform/) y
+  [orden de arranque de Compose](https://docs.docker.com/compose/how-tos/startup-order/).
+- [Imagen oficial PostgreSQL y volumen para versión 18](https://hub.docker.com/_/postgres).
 
 ## License
 
