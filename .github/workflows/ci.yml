@@ -1,0 +1,307 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Dependencies, build, lint, tests and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: devsu-demo-devops-python
+    env:
+      DJANGO_SECRET_KEY: ci-only-django-key-not-for-production
+      DJANGO_DEBUG: "False"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      DATABASE_URL: postgresql://ci_user:ci-only-password@127.0.0.1:5432/ci_database
+      DATABASE_CONN_MAX_AGE: "0"
+      DATABASE_CONNECT_TIMEOUT: "5"
+    services:
+      postgres:
+        image: postgres:18.7-bookworm
+        env:
+          POSTGRES_DB: ci_database
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci_user -d ci_database"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            devsu-demo-devops-python/requirements.txt
+            devsu-demo-devops-python/requirements-dev.txt
+
+      - name: Install and validate dependencies
+        run: |
+          python -m pip install --requirement requirements-dev.txt
+          python -m pip check
+
+      - name: Code Build (compileall)
+        run: python -m compileall -q api demo manage.py
+
+      - name: Static analysis (Ruff)
+        run: ruff check --no-cache .
+
+      - name: Validate Django and migrations
+        run: |
+          python manage.py check
+          python manage.py migrate --noinput
+          python manage.py makemigrations --check --dry-run
+
+      - name: Django tests with PostgreSQL and Coverage.py
+        id: tests
+        run: coverage run manage.py test --verbosity 2 --noinput
+
+      - name: Generate XML and HTML coverage reports
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
+        run: |
+          coverage xml --fail-under=0 -o coverage.xml
+          coverage html --fail-under=0 --directory=htmlcov
+
+      - name: Enforce coverage threshold
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
+        run: coverage report
+
+      - name: Upload coverage reports
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            devsu-demo-devops-python/coverage.xml
+            devsu-demo-devops-python/htmlcov/
+          if-no-files-found: warn
+          retention-days: 7
+
+  image:
+    name: Multi-architecture Docker Build and Trivy
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU for ARM64
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build both architectures once, without publishing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: ./devsu-demo-devops-python
+          file: ./devsu-demo-devops-python/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: false
+          tags: devsu-ci:${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Install Skopeo for OCI selection and promotion
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends skopeo
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      - name: Scan AMD64 and ARM64 with Trivy
+        run: |
+          status=0
+          {
+            echo '### Vulnerability scan'
+            echo 'Publication blocks on fixable HIGH/CRITICAL findings; full reports retain unfixed findings.'
+            echo '| Platform | HIGH | CRITICAL | Fixable | Without a fix |'
+            echo '| --- | ---: | ---: | ---: | ---: |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            # Select a single manifest: Trivy --platform does not select
+            # architectures inside a local multi-platform archive.
+            skopeo --override-os linux --override-arch "$arch" copy \
+              --preserve-digests \
+              "oci-archive:$RUNNER_TEMP/image.tar" \
+              "oci:$RUNNER_TEMP/scan-$arch:scan"
+            # Keep all HIGH/CRITICAL findings in the evidence, including
+            # vulnerabilities for which the vendor has not released a fix.
+            trivy image \
+              --input "$RUNNER_TEMP/scan-$arch:scan" \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignorefile /dev/null \
+              --exit-code 0 \
+              --format json \
+              --output "$RUNNER_TEMP/trivy-$arch.json"
+            jq --arg arch "$arch" --raw-output '
+              [.Results[]?.Vulnerabilities[]?] as $v |
+              ($v | map(select((.FixedVersion // "") != "")) | length) as $fixed |
+              "| linux/\($arch) | \($v | map(select(.Severity == "HIGH")) | length) | \($v | map(select(.Severity == "CRITICAL")) | length) | \($fixed) | \(($v | length) - $fixed) |"
+            ' "$RUNNER_TEMP/trivy-$arch.json" >> "$GITHUB_STEP_SUMMARY"
+            trivy convert --format table \
+              --output "$RUNNER_TEMP/trivy-full-$arch.txt" \
+              "$RUNNER_TEMP/trivy-$arch.json"
+            # Publication blocks on fixable HIGH/CRITICAL issues. Unfixed
+            # findings remain visible in the full JSON and text reports.
+            trivy image \
+              --input "$RUNNER_TEMP/scan-$arch:scan" \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignorefile /dev/null \
+              --ignore-unfixed \
+              --skip-db-update \
+              --exit-code 1 \
+              --format table \
+              --output "$RUNNER_TEMP/trivy-gate-$arch.txt" || status=1
+            cat "$RUNNER_TEMP/trivy-gate-$arch.txt"
+          done
+          exit "$status"
+
+      - name: Upload vulnerability reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/trivy-*.json
+            ${{ runner.temp }}/trivy-*.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Preserve the scanned OCI for master
+        id: image-artifact
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish the scanned image to GHCR
+    needs: [test, image]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    concurrency:
+      group: ghcr-${{ github.repository }}-${{ github.sha }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Check that the commit tag does not already exist
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image_path="${GITHUB_REPOSITORY,,}"
+          echo "image=ghcr.io/$image_path" >> "$GITHUB_OUTPUT"
+          token="$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" \
+            --get --data-urlencode 'service=ghcr.io' \
+            --data-urlencode "scope=repository:$image_path:pull,push" \
+            https://ghcr.io/token | jq -er '(.token // .access_token) | select(type == "string" and length > 0)')"
+          echo "::add-mask::$token"
+          status="$(curl --silent --show-error --retry 3 --max-time 30 \
+            --head --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $token" \
+            --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/$image_path/manifests/$GITHUB_SHA")"
+          case "$status" in
+            200)
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::Commit tag already exists; it will not be overwritten."
+              ;;
+            404)
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Cannot establish tag absence (HTTP $status); refusing to publish."
+              exit 1
+              ;;
+          esac
+
+      - name: Download the exact scanned artifact
+        if: ${{ steps.tag.outputs.exists == 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.image.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+
+      - name: Install Skopeo
+        if: ${{ steps.tag.outputs.exists == 'false' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends skopeo
+
+      - name: Publish without rebuilding or changing digests
+        if: ${{ steps.tag.outputs.exists == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          authfile="$RUNNER_TEMP/ghcr-auth.json"
+          trap 'rm -f "$authfile"' EXIT
+          printf '%s' "$GH_TOKEN" | skopeo login \
+            --authfile "$authfile" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          skopeo copy --all --preserve-digests \
+            --authfile "$authfile" \
+            --digestfile "$RUNNER_TEMP/published.digest" \
+            "oci-archive:$RUNNER_TEMP/release/image.tar" \
+            "docker://$IMAGE:$GITHUB_SHA"
+          digest="$(cat "$RUNNER_TEMP/published.digest")"
+          {
+            echo '### Published image'
+            echo "Tag: \`$IMAGE:$GITHUB_SHA\`"
+            echo "Digest: \`$IMAGE@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

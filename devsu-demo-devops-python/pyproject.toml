@@ -11,3 +11,4 @@ omit = ["*/migrations/*", "*/tests.py", "*/test_*.py"]
 
 [tool.coverage.report]
 show_missing = true
+fail_under = 90

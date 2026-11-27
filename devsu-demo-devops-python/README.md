@@ -1,7 +1,8 @@
 # Demo DevOps Python
 
 API de usuarios construida con Django y Django REST Framework. Incluye ejecución
-local y una imagen de contenedor con Gunicorn, además de PostgreSQL con Compose.
+local, contenedores con Gunicorn y PostgreSQL, e integración continua con GitHub
+Actions.
 
 ## Requisitos
 
@@ -113,8 +114,8 @@ stderr. Las migraciones se ejecutan una vez antes de iniciar los procesos WSGI.
 El número de workers debe ajustarse a CPU, memoria y conexiones disponibles.
 
 La entrega de estáticos del administrador, TLS y la configuración del proxy se
-resolverán durante el despliegue. Esta fase no introduce CI/CD, manifiestos
-Kubernetes ni Terraform.
+resolverán durante el despliegue. Se incluye integración continua; el despliegue
+productivo, Kubernetes y Terraform quedan para las siguientes fases.
 
 ## Docker y Compose
 
@@ -122,11 +123,14 @@ Ejecutar los comandos de esta sección desde la carpeta que contiene `manage.py`
 `Dockerfile` y `compose.yaml`. Se necesita Docker en ejecución y Compose v2 con
 soporte para `--wait`.
 
-La imagen usa dos etapas basadas en `python:3.11-slim-bookworm`: una instala solo
+La imagen usa dos etapas basadas en `python:3.11-slim-trixie`: una instala solo
 `requirements.txt` en un entorno virtual y la otra recibe ese entorno y el código.
 Los cambios de código reutilizan la capa de dependencias. Se requieren ruedas
 binarias para evitar instalar compiladores. La etiqueta fija Python 3.11 y Debian
-Bookworm y permite recibir sus parches al reconstruir con `--pull`.
+Trixie y permite recibir sus parches al reconstruir con `--pull`. La etapa final
+aplica las actualizaciones disponibles del sistema y elimina `pip`, `setuptools`
+y `wheel`, que solo se necesitan al construir. El cambio desde Bookworm redujo
+los hallazgos de Trivy sin modificar el código de Django ni sus dependencias.
 
 Gunicorn arranca directamente con dos workers y escucha en el puerto 8000, como
 usuario UID/GID `10001`. El código y las dependencias son propiedad de root y el
@@ -282,6 +286,104 @@ Se usaron credenciales temporales fuera del repositorio y un proyecto Compose
 aislado. El código Python, las dependencias y el `.env` existente permanecieron
 intactos. Las migraciones se ejecutaron desde un contenedor temporal una sola vez
 antes del arranque web, sin modificar el comando normal de Gunicorn.
+
+## Integración continua y publicación en GHCR
+
+El workflow vive en [`../.github/workflows/ci.yml`](../.github/workflows/ci.yml),
+en la raíz del repositorio. Se ejecuta para Pull Requests dirigidos a `master` y
+pushes a `master`. La aplicación continúa en esta subcarpeta; los comandos de Python
+utilizan ese directorio y las rutas de artefactos son relativas a la raíz.
+
+El pipeline contiene tres jobs, en este orden:
+
+1. `test`: instala dependencias productivas y de desarrollo, ejecuta `pip check`,
+   compila el código con `compileall`, analiza con Ruff y valida configuración y
+   migraciones. Ejecuta las pruebas Django contra un service container PostgreSQL
+   18.7 y mide cobertura de líneas y ramas con Coverage.py.
+2. `image`: construye un solo archivo OCI para `linux/amd64` y `linux/arm64`,
+   selecciona explícitamente cada variante y la analiza con Trivy. Conserva el
+   archivo para publicación únicamente en pushes a `master` que superen el control.
+3. `publish`: solo en `master`, descarga el artefacto por su ID y lo copia a GHCR
+   sin reconstruirlo ni cambiar sus digests. No ejecuta ningún despliegue.
+
+La cobertura inicial real es del 93 %. `pyproject.toml` establece `fail_under=90`
+para tolerar variaciones pequeñas y bloquear regresiones. XML y HTML se generan
+con `--fail-under=0` y el umbral se evalúa en un paso independiente: los reportes
+se suben incluso si fallan los tests o el umbral, siempre que exista información
+recogida por Coverage. Los reportes se conservan siete días; el OCI, un día.
+
+### Política de vulnerabilidades
+
+La política acordada bloquea la publicación cuando existe una vulnerabilidad
+HIGH o CRITICAL **con corrección disponible**. El reporte completo JSON y su
+versión de texto incluyen también las HIGH/CRITICAL sin parche. El resumen del
+job muestra ambos recuentos, sin presentar las pendientes como corregidas.
+
+Se escanean realmente las dos arquitecturas. Trivy no selecciona de forma fiable
+una arquitectura al recibir un archivo local multi-plataforma con `--platform`;
+por eso Skopeo extrae un manifest por plataforma antes del escaneo. Skopeo se usa
+solo como utilidad de copia de imágenes en el runner, sin añadir código a Django.
+
+La corrección de la imagen cambió Debian Bookworm por Trixie, aplicó parches del
+sistema y retiró herramientas de instalación del runtime. La comparación real
+por arquitectura pasó de 104 HIGH / 2 CRITICAL / 8 con corrección disponible a
+53 HIGH / 0 CRITICAL / 0 con corrección disponible. Las 53 HIGH pendientes no se
+han eliminado ni ocultado. Requieren seguimiento y nuevas reconstrucciones cuando
+el proveedor publique sus parches.
+
+Las [capturas, JSON originales y registros del antes y después](../docs/ci-evidence/README.md)
+son evidencia de validación **local**, equivalente a las etapas del workflow.
+No son ejecuciones ni capturas de la interfaz de GitHub Actions.
+
+### Identidad de imagen y permisos
+
+El único tag publicado es el SHA completo del commit:
+
+```text
+ghcr.io/jeremymartinez01/devopsprueba2:<SHA_COMPLETO_DEL_COMMIT>
+```
+
+No se crean tags `latest` ni tags de rama. Antes de publicar, el job consulta el manifest
+remoto: si responde `200`, conserva el tag existente y omite la publicación; solo
+un `404` permite crear el tag. Los errores de autenticación, red u otros estados
+bloquean la publicación. La concurrencia por repositorio y SHA serializa las
+repeticiones de este workflow para evitar carreras entre ellas.
+
+Se publica el mismo OCI que superó Trivy, con `--all --preserve-digests`. El resumen
+incluye el tag y el digest del índice multi-arquitectura. GHCR permite que otros
+escritores modifiquen tags: este workflow impide sus propias sobrescrituras;
+para identificar una imagen de forma estricta, conservar la referencia `@sha256:…`.
+
+Los jobs de validación solo reciben `contents: read`. `packages: write` se concede
+exclusivamente a `publish`, que no hace checkout ni ejecuta código del repositorio.
+Las acciones están fijadas por SHA completo. La autenticación usa el
+`GITHUB_TOKEN` automático del job; no hace falta crear un PAT ni guardar secretos
+de Django o PostgreSQL en GitHub. Las credenciales de la base del CI son valores
+explícitamente desechables, exclusivos del service container.
+
+### Activación y consulta de resultados
+
+El workflow utiliza `master`, la rama actual del repositorio. Para activarlo,
+incluir `.github/workflows/ci.yml` y los demás cambios de CI en un commit y subirlo
+a esa rama. Desde la raíz del repositorio, después de revisar los cambios:
+
+```bash
+git add .
+git commit -m "ci: configurar validaciones y publicación desde master"
+git push origin master
+```
+
+Ese push activa el pipeline, incluso cuando es el primer commit que incorpora
+el workflow. Una vez subido a `master`, revisar la pestaña **Actions**
+del repositorio. Cada ejecución conserva los reportes de cobertura y Trivy en
+**Artifacts**; el job de publicación muestra la referencia y el digest en su
+resumen. La visibilidad inicial de un paquete GHCR puede ser privada; ajustarla
+en la configuración del paquete si se necesita descarga pública.
+
+La sintaxis, los comandos de calidad, PostgreSQL, cobertura, ambos builds,
+escaneos, rechazo de tags existentes y promoción sin cambios de digest se
+validaron localmente. La ejecución alojada en GitHub y la publicación en GHCR
+ocurrirán cuando el workflow se suba a `master`; no se han simulado como realizadas.
 
 ## API y contrato original
 

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG PYTHON_IMAGE=python:3.11-slim-bookworm
+ARG PYTHON_IMAGE=python:3.11-slim-trixie
 
 FROM ${PYTHON_IMAGE} AS builder
 
@@ -11,7 +11,8 @@ WORKDIR /build
 COPY requirements.txt ./
 
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --only-binary=:all: -r requirements.txt
+    && /opt/venv/bin/pip install --only-binary=:all: -r requirements.txt \
+    && /opt/venv/bin/python -m pip uninstall --yes setuptools wheel pip
 
 FROM ${PYTHON_IMAGE} AS runtime
 
@@ -20,7 +21,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
     HOME=/tmp
 
-RUN groupadd --gid 10001 django \
+RUN apt-get update \
+    && apt-get upgrade --yes --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall --yes setuptools wheel pip \
+    && groupadd --gid 10001 django \
     && useradd --uid 10001 --gid 10001 --no-create-home \
         --shell /usr/sbin/nologin django
 

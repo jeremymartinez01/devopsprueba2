@@ -1,0 +1,97 @@
+[
+  {
+    "args": [
+      "-m",
+      "pip",
+      "check"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "compileall",
+      "-q",
+      "api",
+      "demo",
+      "manage.py"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "ruff",
+      "check",
+      "--no-cache",
+      "."
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "manage.py",
+      "check"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "manage.py",
+      "migrate",
+      "--noinput"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "manage.py",
+      "makemigrations",
+      "--check",
+      "--dry-run"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "coverage",
+      "run",
+      "manage.py",
+      "test",
+      "--verbosity",
+      "1",
+      "--noinput"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "coverage",
+      "xml",
+      "--fail-under=0",
+      "-o",
+      "/var/folders/b0/xd25z4z94nnczjxdfxd26zq40000gn/T/devsu-ci-validation-r7l89aa2/coverage.xml"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "coverage",
+      "html",
+      "--fail-under=0",
+      "--directory=/var/folders/b0/xd25z4z94nnczjxdfxd26zq40000gn/T/devsu-ci-validation-r7l89aa2/htmlcov"
+    ],
+    "exit": 0
+  },
+  {
+    "args": [
+      "-m",
+      "coverage",
+      "report"
+    ],
+    "exit": 0
+  }
+]

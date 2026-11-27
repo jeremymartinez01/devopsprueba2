@@ -1,0 +1,12 @@
+[
+  {
+    "architecture": "arm64",
+    "exit": 0,
+    "tests": 32
+  },
+  {
+    "architecture": "amd64",
+    "exit": 0,
+    "tests": 32
+  }
+]
