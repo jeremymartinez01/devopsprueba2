@@ -1,22 +1,28 @@
-import environ
 from pathlib import Path
+
+import environ
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 env = environ.Env()
-env.read_env(BASE_DIR / '.env')
+# A local .env is optional. Variables injected into the process take precedence.
+if (BASE_DIR / '.env').is_file():
+    env.read_env(BASE_DIR / '.env', overwrite=False)
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
+SECRET_KEY = env.str('DJANGO_SECRET_KEY')
+if not SECRET_KEY.strip():
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY must not be empty.')
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env('DJANGO_SECRET_KEY')
-
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
-
-ALLOWED_HOSTS = []
+DEBUG = env.bool('DJANGO_DEBUG', default=False)
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in env.list(
+        'DJANGO_ALLOWED_HOSTS', default=['localhost', '127.0.0.1', '[::1]']
+    )
+    if host.strip()
+]
 
 
 # Application definition
@@ -72,14 +78,32 @@ WSGI_APPLICATION = 'demo.wsgi.application'
 
 
 # Database
-# https://docs.djangoproject.com/en/4.2/ref/settings/#databases
-
-DATABASES = {
-    'default': {
+# DATABASE_URL selects PostgreSQL or SQLite. DATABASE_NAME preserves local usage.
+database_url = env.str('DATABASE_URL', default='').strip()
+if database_url:
+    database = env.db_url_config(database_url)
+else:
+    database = {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / env('DATABASE_NAME'),
+        'NAME': env.str('DATABASE_NAME', default='db.sqlite3'),
     }
-}
+
+if database['ENGINE'] == 'django.db.backends.sqlite3':
+    if database['NAME'] != ':memory:':
+        database['NAME'] = BASE_DIR / database['NAME']
+elif database['ENGINE'] == 'django.db.backends.postgresql':
+    connect_timeout = env.int('DATABASE_CONNECT_TIMEOUT', default=5)
+    if connect_timeout < 1:
+        raise ImproperlyConfigured('DATABASE_CONNECT_TIMEOUT must be positive.')
+    database.setdefault('OPTIONS', {})['connect_timeout'] = connect_timeout
+else:
+    raise ImproperlyConfigured('DATABASE_URL must use PostgreSQL or SQLite.')
+
+database['CONN_MAX_AGE'] = env.int('DATABASE_CONN_MAX_AGE', default=0)
+if database['CONN_MAX_AGE'] < 0:
+    raise ImproperlyConfigured('DATABASE_CONN_MAX_AGE must not be negative.')
+database['CONN_HEALTH_CHECKS'] = True
+DATABASES = {'default': database}
 
 
 # Password validation
