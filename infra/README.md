@@ -1,7 +1,19 @@
 # Infraestructura en OCI
 
-Utilicé Terraform para preparar OCI. El bucket y los cinco recursos de red ya
-existen; la VM sigue pendiente por `Out of host capacity` en Bogotá.
+Utilicé Terraform para preparar OCI. **El apply quedó parcial:** la VCN, subnet,
+Internet Gateway, Route Table y Security List sí se crearon. Verifiqué con
+`terraform state list` que quedaron registrados en el estado remoto
+`infrastructure/terraform.tfstate`, dentro del bucket privado
+`devsu-terraform-state` de Object Storage.
+
+Las [evidencias de Terraform](../docs/Terraform-IAC-evidence/) muestran que la
+instancia `VM.Standard.A1.Flex` falló con `Out of host capacity`: Oracle no tenía
+capacidad disponible en Bogotá. La VM no se creó y K3s, ArgoCD y la aplicación
+siguen pendientes de desplegarse en OCI. Los recursos de red y el estado remoto
+se conservaron; no hace falta recrearlos para reintentar la instancia.
+
+Capturas: [red creada](../docs/Terraform-IAC-evidence/recursocreadosIAC3.png) y
+[error de capacidad](../docs/Terraform-IAC-evidence/Error%20falta%20de%20capacidad%20Bogota.png).
 
 | Componente | Configuración |
 | --- | --- |

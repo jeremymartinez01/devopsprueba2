@@ -29,9 +29,13 @@ La validación local confirmó tres nodos Ready, dos réplicas de Django, Postgr
 con su volumen y acceso por Ingress. El dato de prueba se conservó al recrear el
 Pod de PostgreSQL. El HPA escaló de dos a cuatro réplicas y volvió a dos.
 
-**Producción sigue pendiente:** OCI creó la red y tiene el bucket de estado,
-pero la instancia ARM no pudo crearse por falta de capacidad en Bogotá.
-Todavía no hay una URL de producción.
+**El aprovisionamiento en OCI quedó parcial:** se crearon la VCN, subnet,
+Internet Gateway, Route Table y Security List. Terraform guardó esos recursos
+en el estado remoto del bucket privado de Object Storage. Las
+[capturas de Terraform](docs/Terraform-IAC-evidence/) muestran el error
+`Out of host capacity`: Oracle no tenía capacidad disponible para crear la
+instancia ARM `VM.Standard.A1.Flex` en Bogotá. La instancia y el despliegue
+de producción siguen pendientes; todavía no hay una URL pública de la aplicación.
 
 ## CI/CD
 
@@ -76,3 +80,4 @@ revierte las migraciones ni recupera automáticamente los datos de PostgreSQL.
 
 Capturas conservadas: [CI](docs/ci-evidence/EvidenciaCiPipelineCorrecto.png),
 [CD](docs/cd-evidence/evidenciaCD.png) y [Terraform](docs/Terraform-IAC-evidence/).
+
