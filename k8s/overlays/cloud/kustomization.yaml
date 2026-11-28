@@ -8,7 +8,7 @@ resources:
 images:
   - name: devsu-django
     newName: ghcr.io/jeremymartinez01/devopsprueba2
-    digest: sha256:4cdb208c8d5e3b210b9eafb90d786cef1aad32462ba20a52945e2018d852e821
+    digest: sha256:fda37f72275efe2ccdfa9a0e629dca92874515e0085ec8c5007ed7c52f9e63da
 patches:
   - path: configmap-patch.yaml
   - path: postgres-storage-patch.yaml
