@@ -1,9 +1,0 @@
-{
-  "manifest_digest": "sha256:2771db5db7e549e2d7e6b3b811b11dff222fa50b306249b7c8156c26102467d9",
-  "platforms": [
-    "amd64",
-    "arm64"
-  ],
-  "preserved_digests": true,
-  "registry": "isolated-local-registry-not-GHCR"
-}

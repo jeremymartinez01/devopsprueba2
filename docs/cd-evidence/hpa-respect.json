@@ -1,8 +1,0 @@
-{
-  "git_deployment_replicas": 2,
-  "hpa_min_replicas": 3,
-  "live_deployment_replicas": 3,
-  "available": 3,
-  "argocd_sync": "Synced",
-  "argocd_health": "Healthy"
-}

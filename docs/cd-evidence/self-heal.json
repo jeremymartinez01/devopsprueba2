@@ -1,5 +1,0 @@
-{
-  "drift_injected": "DJANGO_DEBUG=True",
-  "restored": "DJANGO_DEBUG=False",
-  "same_git_revision": true
-}

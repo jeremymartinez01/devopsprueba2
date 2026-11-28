@@ -1,62 +1,78 @@
-# Prueba DevOps: Django, OCI y GitOps
+# Prueba DevOps con Django
 
-Aplicación Django con Gunicorn y PostgreSQL, Docker multi-stage, CI con Ruff,
-Coverage y Trivy, Kubernetes con Kustomize, infraestructura OCI Always Free y
-Continuous Deployment pull-based mediante ArgoCD. La rama de integración y
-producción es **master**.
+Utilicé Django, Gunicorn y PostgreSQL para la aplicación; Docker para empaquetarla
+y K3d para probar Kubernetes en el Mac. La rama de trabajo es **master**.
+Terraform prepara OCI y ArgoCD se encarga del despliegue desde Git.
 
-```mermaid
-flowchart LR
-  A[Push master] --> B[CI: tests y build]
-  B --> C[Trivy AMD64 y ARM64]
-  C --> D[GHCR: SHA y digest inmutable]
-  D --> E[CD: publica digest en Git]
-  E --> F[ArgoCD lee overlay cloud]
-  F --> G[PostgreSQL Healthy]
-  G --> H[Job único de migraciones]
-  H --> I[Django: mínimo dos réplicas]
-  I --> J[Smoke PostSync]
+## Probar en local
+
+Con Docker y el clúster `devops-demo` encendidos, agregar esta entrada a
+`/etc/hosts` para abrir la API desde el navegador:
+
+```text
+127.0.0.1 devsu.local
 ```
 
-GitHub Actions no accede por SSH ni por la API Kubernetes. Su CD utiliza solo
-GITHUB_TOKEN para publicar en Git el digest exacto de una imagen que superó CI y
-el gate de Trivy en ambas arquitecturas. ArgoCD sincroniza ese estado desde el
-clúster. Una publicación Git no equivale a un despliegue correcto: comprobar
-revision, Synced, Healthy, operación Succeeded y el hook de smoke.
-Los Pull Requests ejecutan validaciones sin publicar imágenes ni promover releases.
+URL: **http://devsu.local:8080/api/users/**.
+Los health checks están en `/health/live/` y `/health/ready/`.
+La ruta `/` no tiene una página y devuelve 404.
 
-| Área | Guía |
+Sin modificar `/etc/hosts`, verificar desde la terminal:
+
+```bash
+curl -H 'Host: devsu.local' http://127.0.0.1:8080/api/users/
+curl -H 'Host: devsu.local' http://127.0.0.1:8080/health/ready/
+kubectl --context k3d-devops-demo -n devsu-local get pods,hpa,pvc
+```
+
+La validación local confirmó tres nodos Ready, dos réplicas de Django, PostgreSQL
+con su volumen y acceso por Ingress. El dato de prueba se conservó al recrear el
+Pod de PostgreSQL. El HPA escaló de dos a cuatro réplicas y volvió a dos.
+
+**Producción sigue pendiente:** OCI creó la red y tiene el bucket de estado,
+pero la instancia ARM no pudo crearse por falta de capacidad en Bogotá.
+Todavía no hay una URL de producción.
+
+## CI/CD
+
+- **CI (`ci.yml`):** valida dependencias, compileall, Ruff, pruebas con PostgreSQL
+  y cobertura mínima del 90 %. Construye AMD64 y ARM64 y analiza ambas con Trivy.
+  Bloquea vulnerabilidades HIGH/CRITICAL con corrección disponible; reporta también
+  las que aún no tienen parche. Solo publica en GHCR desde `master`, tras aprobar
+  las validaciones, con el SHA del commit y su digest.
+- **CD (`cd.yml`):** espera un CI exitoso en `master` y actualiza el digest en
+  `k8s/overlays/cloud/kustomization.yaml`. Usa `GITHUB_TOKEN` con `contents: write`
+  y `actions: read`, sin PAT ni acceso al clúster. Verifica el origen de CI,
+  descarta versiones antiguas y evita sobrescribir cambios concurrentes.
+- **ArgoCD:** lee el overlay cloud y aplica PostgreSQL, el Job de migraciones y
+  después Django. Si falla la migración, detiene la actualización. Auto Sync y
+  Self Heal mantienen la configuración; el HPA controla las réplicas.
+- **Terraform (`terraform.yml`):** valida y genera un plan. El apply se solicita
+  por separado con aprobación, Run ID y SHA-256 del plan revisado.
+
+En GitHub, habilitar escritura de `GITHUB_TOKEN` y permitir el commit del bot en
+`master` según las reglas de la rama. CI necesita `packages: write` para GHCR.
+Las credenciales OCI pertenecen al Environment `infrastructure`; los Secrets de
+Kubernetes se inicializan por el acceso administrativo privado.
+
+Un commit de CD confirma la publicación en Git. Para confirmar el despliegue,
+verificar en ArgoCD la revisión esperada, **Synced**, **Healthy**, operación
+**Succeeded** y el smoke test PostSync. PostgreSQL y su PVC tienen protecciones
+de borrado; siguen necesitando copias de seguridad.
+
+Para rollback, restaurar en el overlay cloud un digest anterior que haya superado
+CI, hacer commit y push a `master`. ArgoCD sincronizará esa referencia. Esto no
+revierte las migraciones ni recupera automáticamente los datos de PostgreSQL.
+
+## Guías y capturas
+
+| Tema | Documento |
 | --- | --- |
-| Aplicación, configuración, tests, Docker y Compose | [README Django](devsu-demo-devops-python/README.md) |
-| Kubernetes local | [K3d y Kustomize](k8s/README.md) |
-| Terraform, bucket remoto y Cloud-init | [Infraestructura OCI](infra/README.md) |
-| CI/CD, permisos, bootstrap, waves y rollback | [Continuous Deployment](docs/CD.md) |
-| Acceso administrativo y recuperación | [Administración privada](infra/ADMIN.md) |
-| Inicialización de credenciales | [Kubernetes Secrets](infra/SECRETS.md) |
-| Resultados del laboratorio CD | [Validación CD](docs/CD-validation.md) |
+| Ejecutar Django, pruebas y Docker Compose | [Aplicación](devsu-demo-devops-python/README.md) |
+| Preparar K3d, migraciones y validar Kubernetes | [Kubernetes](k8s/README.md) |
+| Bucket, Terraform y estado de OCI | [Infraestructura](infra/README.md) |
+| Acceso privado y recuperación | [Administración](infra/ADMIN.md) |
+| Crear Secrets e iniciar ArgoCD | [Secrets](infra/SECRETS.md) |
 
-Workflows independientes:
-
-- `ci.yml`: dependencias, compileall, Ruff, tests PostgreSQL, cobertura, build
-  multi-arquitectura y Trivy. Solo publica GHCR en pushes válidos a master.
-- `cd.yml`: espera CI exitoso, verifica el descriptor de publicación y actualiza
-  únicamente `k8s/overlays/cloud/kustomization.yaml` mediante un commit del bot.
-  Rechaza ejecuciones antiguas y no fuerza ni rebasa pushes concurrentes.
-- `terraform.yml`: fmt/init/validate/tests y plan/apply separado con aprobación
-  explícita del plan. No se ha ejecutado Terraform apply desde esta entrega.
-
-El bootstrap inicial requiere autorización de infraestructura, namespace y
-Secrets creados por el canal administrativo privado, una primera publicación CI/CD
-con digest validado y activación única de la Application. Después, Auto Sync y
-Self Heal gestionan actualizaciones con migraciones y smoke tests. Credenciales
-productivas no atraviesan Git ni Terraform ni se transfieren desde Actions.
-
-Namespace y Secrets permanecen fuera de la propiedad de ArgoCD; PostgreSQL y su
-PVC tienen protecciones de prune/retención. Esas protecciones no sustituyen backups
-ni revierten migraciones. El rollback de aplicación se realiza restaurando un
-digest validado en Git, sin ejecutar automáticamente un downgrade de PostgreSQL.
-
-Antes de activar en OCI, revisar los pasos manuales de [CD](docs/CD.md): permisos
-y protección de master, acceso al repositorio/imagen, Secrets, host cloud y
-bootstrap autorizado. No se aprovisionan recursos de pago ni se afirma éxito de
-un despliegue OCI que no se haya verificado.
+Capturas conservadas: [CI](docs/ci-evidence/EvidenciaCiPipelineCorrecto.png),
+[CD](docs/cd-evidence/evidenciaCD.png) y [Terraform](docs/Terraform-IAC-evidence/).

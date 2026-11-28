@@ -1,2 +1,0 @@
-Health: healthy
-{"/health/live/": {"status": "ok"}, "/health/ready/": {"status": "ok"}, "/api/users/": []}

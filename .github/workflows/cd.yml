@@ -35,8 +35,6 @@ jobs:
       CI_RUN_ID: ${{ github.event.workflow_run.id }}
       CI_SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      # workflow_run uses code from the trusted default branch. Never checkout
-      # or execute artifact contents or pull-request code with this write token.
       - name: Checkout trusted master
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
