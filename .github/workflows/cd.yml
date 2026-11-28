@@ -1,0 +1,66 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitops-cloud
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish-gitops:
+    name: Publish validated image reference to Git
+    if: >-
+      ${{ github.repository == 'jeremymartinez01/devopsprueba2' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'master' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      CI_RUN_ID: ${{ github.event.workflow_run.id }}
+      CI_SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # workflow_run uses code from the trusted default branch. Never checkout
+      # or execute artifact contents or pull-request code with this write token.
+      - name: Checkout trusted master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify CI provenance, publication and Trivy gate
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/gitops-promote.py verify-run
+      - name: Download only the successful CI release descriptor
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ci-release
+      - name: Promote exact digest with stale-run and compare-and-swap protection
+        id: promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ATTEMPT: ${{ steps.source.outputs.attempt }}
+        run: python3 scripts/gitops-promote.py promote --release "$RUNNER_TEMP/ci-release/release.json"
+      - name: Explain deployment verification boundary
+        run: |
+          echo 'Git publication is not a deployment confirmation. ArgoCD must reach the published revision, Synced, Healthy, and a successful PostSync smoke Job.'

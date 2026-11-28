@@ -1,0 +1,53 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: devsu
+  namespace: argocd
+spec:
+  description: Django cloud workloads; credentials and ArgoCD administration remain outside this project.
+  sourceRepos:
+    - https://github.com/jeremymartinez01/devopsprueba2.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: devsu-cloud
+  # Namespace and credentials are pre-created by the private bootstrap.
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: PersistentVolumeClaim
+    - group: ""
+      kind: ServiceAccount
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: batch
+      kind: Job
+    - group: ""
+      kind: Pod
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: ReplicaSet
+    - group: apps
+      kind: StatefulSet
+    - group: apps
+      kind: ControllerRevision
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: policy
+      kind: PodDisruptionBudget
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: ""
+      kind: Endpoints
+    - group: discovery.k8s.io
+      kind: EndpointSlice
+  namespaceResourceBlacklist:
+    # Bootstrap these through the private administrative channel, never Git.
+    - group: ""
+      kind: Secret

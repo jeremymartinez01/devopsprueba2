@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: devsu-cloud
+# Reuse the original Job. Render/apply through the parent cloud overlay so its
+# single image transformation reaches Django, migrations and smoke tests.
+resources:
+  - ../../../base/migrations
+patches:
+  - path: hook-patch.yaml

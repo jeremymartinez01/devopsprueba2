@@ -3,8 +3,10 @@ name: CI
 on:
   pull_request:
     branches: [master]
+    paths-ignore: ["k8s/overlays/cloud/kustomization.yaml"]
   push:
     branches: [master]
+    paths-ignore: ["k8s/overlays/cloud/kustomization.yaml"]
 
 permissions:
   contents: read
@@ -73,6 +75,11 @@ jobs:
       - name: Static analysis (Ruff)
         run: ruff check --no-cache .
 
+      - name: GitOps promotion and release descriptor tests
+        run: |
+          ruff check --config pyproject.toml ../scripts/ci-release.py ../scripts/gitops-promote.py ../scripts/tests
+          python -m unittest discover -s ../scripts/tests -v
+
       - name: Validate Django and migrations
         run: |
           python manage.py check
@@ -111,6 +118,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
+      digest: ${{ steps.manifest.outputs.digest }}
 
     steps:
       - name: Checkout
@@ -202,6 +210,10 @@ jobs:
           done
           exit "$status"
 
+      - name: Bind the validated multi-architecture index
+        id: manifest
+        run: python3 scripts/ci-release.py archive "$RUNNER_TEMP/image.tar"
+
       - name: Upload vulnerability reports
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -231,12 +243,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read
       packages: write
+    env:
+      EXPECTED_DIGEST: ${{ needs.image.outputs.digest }}
     concurrency:
       group: ghcr-${{ github.repository }}-${{ github.sha }}
       cancel-in-progress: false
 
     steps:
+      - name: Checkout validated source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Check that the commit tag does not already exist
         id: tag
         env:
@@ -251,12 +271,13 @@ jobs:
             https://ghcr.io/token | jq -er '(.token // .access_token) | select(type == "string" and length > 0)')"
           echo "::add-mask::$token"
           status="$(curl --silent --show-error --retry 3 --max-time 30 \
-            --head --output /dev/null --write-out '%{http_code}' \
+            --output "$RUNNER_TEMP/existing-manifest.json" --write-out '%{http_code}' \
             --header "Authorization: Bearer $token" \
             --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
             "https://ghcr.io/v2/$image_path/manifests/$GITHUB_SHA")"
           case "$status" in
             200)
+              python3 scripts/ci-release.py verify-manifest "$RUNNER_TEMP/existing-manifest.json" "$EXPECTED_DIGEST"
               echo "exists=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Commit tag already exists; it will not be overwritten."
               ;;
@@ -300,8 +321,29 @@ jobs:
             "oci-archive:$RUNNER_TEMP/release/image.tar" \
             "docker://$IMAGE:$GITHUB_SHA"
           digest="$(cat "$RUNNER_TEMP/published.digest")"
+          if [[ "$digest" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::Published digest differs from the exact scanned index."
+            exit 1
+          fi
           {
             echo '### Published image'
             echo "Tag: \`$IMAGE:$GITHUB_SHA\`"
             echo "Digest: \`$IMAGE@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the verified published release
+        run: |
+          python3 scripts/ci-release.py release "$EXPECTED_DIGEST" "$RUNNER_TEMP/verified-release/release.json"
+          {
+            echo '### GitOps release ready'
+            echo 'The image is published and passed both architecture security gates.'
+            echo 'CD may publish its digest to Git. This is not confirmation of a Kubernetes deployment.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified release descriptor for CD
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-release/release.json
+          if-no-files-found: error
+          retention-days: 7

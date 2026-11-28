@@ -1,0 +1,14 @@
+# Copy outside Git and replace these documentation-only values.
+# Credentials remain in ~/.oci/config profile devops, never in this file.
+tenancy_ocid     = "ocid1.tenancy.oc1..REPLACE_ME"
+compartment_ocid = "ocid1.compartment.oc1..REPLACE_ME"
+region          = "sa-bogota-1" # Replace if your tenancy's home region differs.
+# Install the public key at first boot for private administrative access/recovery.
+ssh_public_key = "ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY deployment"
+# Public SSH is disabled by default. Explicit temporary access is optional.
+ssh_allowed_cidr = ""
+# ssh_allowed_cidr = "201.183.52.61/32" # Temporary administrative access only.
+
+# Optional; inspect the regional image/AD catalog before setting real values.
+# availability_domain = "TENANCY_PREFIX:REGION-AD-1"
+# image_ocid          = "ocid1.image.oc1.REGION.REPLACE_ME"

@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: devsu-local
+resources:
+  - ../../../base/migrations
+images:
+  - name: devsu-django
+    newName: devsu-demo
+    newTag: d9b069a154843d1dbf13ab7af6f45c713a200f56

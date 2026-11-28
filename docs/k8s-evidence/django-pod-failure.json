@@ -1,0 +1,7 @@
+{
+  "deleted_pod": "django-854647dc6c-lcvpl",
+  "replacement_observed": true,
+  "ready_pods_after": 2,
+  "http_checks": 66,
+  "http_errors": 0
+}

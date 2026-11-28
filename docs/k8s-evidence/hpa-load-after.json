@@ -1,0 +1,17 @@
+{
+  "url": "http://127.0.0.1:8080/health/live/",
+  "host": "devsu.local",
+  "concurrency": 8,
+  "seconds": 121.73,
+  "requests": 143250,
+  "requests_per_second": 1176.74,
+  "errors": 5,
+  "statuses": {
+    "200": 143245,
+    "connection_error": 5
+  },
+  "error_types": {
+    "TimeoutError": 5
+  },
+  "p95_ms": 7.08
+}

@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: devsu-migrate
+  annotations:
+    # Sync (not PreSync) permits PostgreSQL to become Healthy on first deploy.
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "0"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  activeDeadlineSeconds: 600
+  # ArgoCD owns cleanup. Retain a failed Job for diagnosis until the next retry.
+  ttlSecondsAfterFinished: null
+  template:
+    spec:
+      containers:
+        - name: migrate
+          command:
+            - python
+            - -c
+            - |
+              import os
+              import sys
+              import django
+              import psycopg
+              from django.core.management import call_command
+
+              try:
+                  os.environ.setdefault("DJANGO_SETTINGS_MODULE", "demo.settings")
+                  django.setup()
+                  # A dedicated session keeps this lock through all migrations,
+                  # including migrations that open/close Django connections.
+                  with psycopg.connect(
+                      os.environ["DATABASE_URL"], autocommit=True, connect_timeout=5
+                  ) as lock:
+                      lock.execute("SET lock_timeout TO '120s'")
+                      lock.execute("SELECT pg_advisory_lock(64013001)")
+                      try:
+                          call_command("migrate", interactive=False)
+                      finally:
+                          lock.execute("SELECT pg_advisory_unlock(64013001)")
+              except Exception as error:
+                  # Do not echo connection strings or database credentials.
+                  print("Migration failed: " + type(error).__name__, file=sys.stderr)
+                  sys.exit(1)

@@ -1,0 +1,10 @@
+{
+  "pod_uid_changed": true,
+  "pvc_uid_unchanged": true,
+  "persisted_user": {
+    "id": 1,
+    "dni": "K8S0000001",
+    "name": "K8s Persistence"
+  },
+  "status": 200
+}

@@ -1,0 +1,13 @@
+{
+  "checks": 139,
+  "errors": 0,
+  "statuses": {
+    "200": 139
+  },
+  "strategy": {
+    "maxUnavailable": 0,
+    "maxSurge": 1
+  },
+  "liveness_timeout_seconds": 5,
+  "liveness_failure_threshold": 6
+}

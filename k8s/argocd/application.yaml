@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: devsu
+  namespace: argocd
+  # No deletion finalizer: removing this scaffold must not delete the database.
+spec:
+  project: devsu
+  source:
+    repoURL: https://github.com/jeremymartinez01/devopsprueba2.git
+    targetRevision: master
+    path: k8s/overlays/cloud
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: devsu-cloud
+  # The HPA owns replica changes after the initial deployment.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: django
+      namespace: devsu-cloud
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      enabled: true
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    retry:
+      limit: 3
+      refresh: true
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 1m
+    syncOptions:
+      - RespectIgnoreDifferences=true
+      - PruneLast=true

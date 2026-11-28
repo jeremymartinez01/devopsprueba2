@@ -1,0 +1,10 @@
+{
+  "co_located_nodes": [
+    "k3d-devops-demo-agent-0",
+    "k3d-devops-demo-agent-0"
+  ],
+  "ready_same_node": 2,
+  "http_checks": 153,
+  "http_errors": 0,
+  "temporary_node_selector_removed": true
+}

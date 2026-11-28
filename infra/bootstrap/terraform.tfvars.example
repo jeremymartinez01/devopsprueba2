@@ -1,0 +1,4 @@
+# Las credenciales permanecen en ~/.oci/config, perfil devops.
+region           = "sa-bogota-1" # Sustituir si tu home region es otra.
+compartment_ocid = "ocid1.compartment.oc1..REPLACE_ME"
+state_bucket     = "devsu-terraform-state-REPLACE_ME"

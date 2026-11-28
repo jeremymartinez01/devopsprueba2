@@ -1,0 +1,37 @@
+[
+  {
+    "method": "GET",
+    "path": "/health/live/",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/health/ready/",
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "path": "/api/users/",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/api/users/",
+    "status": 201
+  },
+  {
+    "method": "GET",
+    "path": "/api/users/1/",
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "path": "/api/users/",
+    "status": 400
+  },
+  {
+    "method": "GET",
+    "path": "/api/users/999999/",
+    "status": 404
+  }
+]

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: devsu-config
+  labels:
+    app.kubernetes.io/part-of: devsu-demo
+    app.kubernetes.io/component: configuration
+data:
+  DJANGO_DEBUG: "False"
+  DJANGO_ALLOWED_HOSTS: devsu.example.test,localhost,127.0.0.1,[::1],django
+  DATABASE_CONN_MAX_AGE: "60"
+  DATABASE_CONNECT_TIMEOUT: "3"
+  POSTGRES_DB: devsu
+  POSTGRES_USER: devsu

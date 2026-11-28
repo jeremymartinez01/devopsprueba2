@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: devsu-demo
+  labels:
+    app.kubernetes.io/part-of: devsu-demo
+    app.kubernetes.io/component: namespace

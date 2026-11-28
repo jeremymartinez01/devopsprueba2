@@ -1,0 +1,5 @@
+# Non-sensitive configuration only. Supply this file with terraform init.
+# Keep credentials in OCI profile devops; do not add them here.
+bucket    = "REPLACE_WITH_TF_STATE_BUCKET"
+namespace = "REPLACE_WITH_OBJECT_STORAGE_NAMESPACE"
+region    = "REPLACE_WITH_OCI_HOME_REGION"

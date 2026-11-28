@@ -1,0 +1,154 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devsu-smoke
+  labels:
+    app.kubernetes.io/component: verification
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: devsu-smoke
+  labels:
+    app.kubernetes.io/component: verification
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [django]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: devsu-smoke
+  labels:
+    app.kubernetes.io/component: verification
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: devsu-smoke
+subjects:
+  - kind: ServiceAccount
+    name: devsu-smoke
+    namespace: devsu-cloud
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: devsu-smoke
+  labels:
+    app.kubernetes.io/component: verification
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "20"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  podReplacementPolicy: Failed
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: verification
+    spec:
+      serviceAccountName: devsu-smoke
+      # The short-lived projected token can only GET Deployment/django.
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          image: devsu-django:replace-with-commit-sha
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ALLOWED_HOSTS
+              valueFrom:
+                configMapKeyRef:
+                  name: devsu-config
+                  key: DJANGO_ALLOWED_HOSTS
+          command:
+            - python
+            - -c
+            - |
+              import json
+              import os
+              from pathlib import Path
+              import ssl
+              import sys
+              import time
+              import urllib.request
+
+              token_dir = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+              context = ssl.create_default_context(cafile=str(token_dir / "ca.crt"))
+              token = (token_dir / "token").read_text().strip()
+              namespace = os.environ["POD_NAMESPACE"]
+              ingress_host = os.environ["ALLOWED_HOSTS"].split(",")[0].strip()
+
+              def get_json(url, headers=None, tls_context=None):
+                  request = urllib.request.Request(url, headers=headers or {})
+                  with urllib.request.urlopen(request, timeout=5, context=tls_context) as response:
+                      if response.status != 200:
+                          raise ValueError("Unexpected HTTP status")
+                      return json.load(response)
+
+              def require(condition):
+                  if not condition:
+                      raise ValueError("Smoke condition was not met")
+
+              deadline = time.monotonic() + 120
+              while True:
+                  try:
+                      for path in ("/health/live/", "/health/ready/"):
+                          require(get_json("http://django:8000" + path)["status"] == "ok")
+                          require(get_json(
+                              "http://traefik.kube-system.svc.cluster.local" + path,
+                              {"Host": ingress_host},
+                          )["status"] == "ok")
+                      require(isinstance(get_json("http://django:8000/api/users/"), list))
+                      deployment = get_json(
+                          "https://kubernetes.default.svc/apis/apps/v1/namespaces/"
+                          + namespace + "/deployments/django",
+                          {"Authorization": "Bearer " + token}, context,
+                      )
+                      status = deployment["status"]
+                      require(status.get("observedGeneration", 0) >= deployment["metadata"]["generation"])
+                      require(status.get("updatedReplicas", 0) >= 2)
+                      require(status.get("readyReplicas", 0) >= 2)
+                      require(status.get("availableReplicas", 0) >= 2)
+                      print("Smoke passed: Service/Ingress health=200, users=200, updated/ready/available replicas>=2")
+                      break
+                  except Exception as error:
+                      if time.monotonic() >= deadline:
+                          print("Smoke failed: " + type(error).__name__, file=sys.stderr)
+                          sys.exit(1)
+                      time.sleep(2)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

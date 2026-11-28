@@ -1,0 +1,114 @@
+#cloud-config
+# Bootstrap only. ArgoCD syncs cloud manifests; externally provisioned Secrets
+# must be available before PostgreSQL and migration hooks can become ready.
+package_update: true
+ssh_pwauth: false
+disable_root: true
+packages:
+  - ca-certificates
+  - curl
+  - iptables
+  - iptables-persistent
+
+write_files:
+  - path: /etc/default/grub.d/99-devsu-recovery.cfg
+    owner: root:root
+    permissions: '0644'
+    content: |
+      GRUB_TIMEOUT_STYLE=menu
+      GRUB_TIMEOUT=10
+  - path: /etc/rancher/k3s/config.yaml
+    owner: root:root
+    permissions: '0600'
+    content: |
+      write-kubeconfig-mode: "0600"
+      secrets-encryption: true
+      # Keep the packaged Traefik, metrics-server and local-path provisioner.
+  - path: /opt/devsu/argocd/kustomization.yaml
+    owner: root:root
+    permissions: '0644'
+    content: |
+      ${indent(6, argocd_kustomization)}
+  - path: /opt/devsu/gitops/project.yaml
+    owner: root:root
+    permissions: '0644'
+    content: |
+      ${indent(6, argocd_project)}
+  - path: /opt/devsu/gitops/application.yaml
+    owner: root:root
+    permissions: '0644'
+    content: |
+      ${indent(6, argocd_application)}
+  - path: /usr/local/sbin/devsu-install-k3s
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+
+      # OCI Ubuntu includes essential iSCSI/metadata firewall rules. Preserve
+      # them: do not install UFW, flush chains or replace the base ruleset.
+      allow_rule() {
+        chain="$1"
+        shift
+        if ! iptables -C "$chain" "$@" 2>/dev/null; then
+          iptables -I "$chain" 1 "$@"
+        fi
+      }
+      allow_rule INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
+      allow_rule INPUT -s 10.42.0.0/16 -j ACCEPT
+      allow_rule INPUT -s 10.43.0.0/16 -j ACCEPT
+      allow_rule FORWARD -s 10.42.0.0/16 -j ACCEPT
+      allow_rule FORWARD -d 10.42.0.0/16 -j ACCEPT
+
+      # Persist only the initial host rules, before K3s adds dynamic chains.
+      # Re-running this script must not save an active Kubernetes ruleset.
+      if [ ! -x /usr/local/bin/k3s ]; then
+        netfilter-persistent save
+      fi
+
+      installer="$(mktemp)"
+      trap 'rm -f "$installer"' EXIT
+      curl --fail --silent --show-error --location --retry 5 \
+        --connect-timeout 10 --max-time 120 https://get.k3s.io -o "$installer"
+      INSTALL_K3S_VERSION='${k3s_version}' sh "$installer"
+      /usr/local/bin/k3s kubectl wait --for=condition=Ready nodes --all --timeout=180s
+
+  - path: /usr/local/sbin/devsu-install-argocd
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+      manifest=/opt/devsu/argocd/install.yaml
+      curl --fail --silent --show-error --location --retry 5 \
+        --connect-timeout 10 --max-time 180 \
+        'https://raw.githubusercontent.com/argoproj/argo-cd/${argocd_version}/manifests/install.yaml' \
+        -o "$manifest"
+      printf '%s  %s\n' '${argocd_manifest_sha256}' "$manifest" | sha256sum --check --status
+
+      # No Ingress/NodePort/LoadBalancer for ArgoCD. Its initial admin password
+      # and Redis credentials are generated inside Kubernetes, never here.
+      /usr/local/bin/k3s kubectl create namespace argocd --dry-run=client -o yaml | \
+        /usr/local/bin/k3s kubectl apply --server-side --field-manager=devsu-bootstrap -f -
+      /usr/local/bin/k3s kubectl apply --server-side --field-manager=devsu-bootstrap \
+        -k /opt/devsu/argocd
+      /usr/local/bin/k3s kubectl wait --for=condition=Established \
+        crd/applications.argoproj.io crd/appprojects.argoproj.io --timeout=180s
+      for deployment in argocd-redis argocd-repo-server argocd-server \
+        argocd-dex-server argocd-applicationset-controller argocd-notifications-controller; do
+        /usr/local/bin/k3s kubectl -n argocd rollout status "deployment/$deployment" --timeout=300s
+      done
+      /usr/local/bin/k3s kubectl -n argocd rollout status \
+        statefulset/argocd-application-controller --timeout=300s
+      /usr/local/bin/k3s kubectl apply --server-side --field-manager=devsu-bootstrap \
+        -f /opt/devsu/gitops/project.yaml
+      # Activate the Application once, through the private administrative channel,
+      # after namespace/Secrets exist and CD has published a validated digest.
+      # Do not race credential bootstrap or deploy the initial placeholder tag.
+      echo "ArgoCD installed; Application activation awaits the secure bootstrap."
+
+runcmd:
+  - [update-grub]
+  - [/usr/local/sbin/devsu-install-k3s]
+  - [/usr/local/sbin/devsu-install-argocd]

@@ -1,0 +1,9 @@
+{
+  "operation": "Failed",
+  "revision": "d43d915fe6319bb2469f70e3a5fc54dc92992798",
+  "migration_job_failed": 1,
+  "deployment_template_unchanged": true,
+  "deployment_generation_unchanged": true,
+  "ready_replicas": 2,
+  "post_sync_not_executed": true
+}

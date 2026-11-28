@@ -1,0 +1,12 @@
+{
+  "rollback_git_revision": "a3df9cbd4a3029351d47329bbc8d40768618d907",
+  "reverted_image_commit": "536badf1fc65d910f26c1c75b60a2b32aa0b6e1c",
+  "operation": "Succeeded",
+  "sync": "Synced",
+  "health": "Healthy",
+  "image_restored": true,
+  "available_replicas": 3,
+  "pvc_uid_unchanged": true,
+  "user_unchanged": true,
+  "scope": "Two tag aliases of the identical locally gated ARM64 image; no business-version or SQL downgrade claim"
+}

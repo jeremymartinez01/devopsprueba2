@@ -1,0 +1,12 @@
+[
+  {
+    "pod": "django-854647dc6c-grgb7",
+    "returncode": 0,
+    "output": "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Success\",\"code\":201}"
+  },
+  {
+    "pod": "django-854647dc6c-kptmx",
+    "returncode": 1,
+    "output": "Error from server (TooManyRequests): Cannot evict pod as it would violate the pod's disruption budget."
+  }
+]

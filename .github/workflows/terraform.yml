@@ -1,0 +1,280 @@
+name: Terraform
+
+on:
+  pull_request:
+    branches: [master]
+    paths: ["infra/**", "k8s/argocd/**", "k8s/base/**", "k8s/overlays/cloud/**", ".github/workflows/terraform.yml"]
+  push:
+    branches: [master]
+    paths: ["infra/**", "k8s/argocd/**", "k8s/base/**", "k8s/overlays/cloud/**", ".github/workflows/terraform.yml"]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Plan first; apply only the exact reviewed plan"
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+      enable_public_ssh:
+        description: "Temporary administration only: use OCI_SSH_ALLOWED_CIDR (closed by default)"
+        type: boolean
+        default: false
+      plan_run_id:
+        description: "Apply only: successful plan workflow run ID"
+        type: string
+        default: ""
+      plan_sha256:
+        description: "Apply only: reviewed plan SHA-256 from that run"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  validate:
+    name: Format, initialize without backend, validate and mock plans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive infra
+      - name: Initialize and validate both independent roots
+        run: |
+          for root in infra/bootstrap infra/oci; do
+            terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$root" validate -no-color
+            # Every test uses mock_provider and command=plan; no OCI API calls.
+            terraform -chdir="$root" test -no-color
+          done
+      - name: Check authentication helper syntax
+        run: bash -n infra/scripts/configure-oci-auth.sh
+      - name: Render pinned ArgoCD and cloud manifests without deploying
+        run: bash infra/scripts/validate-gitops.sh
+
+  plan:
+    name: Plan OCI infrastructure for review
+    needs: validate
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.operation == 'plan' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: infrastructure
+    env:
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_compartment_ocid: ${{ secrets.OCI_COMPARTMENT_OCID }}
+      TF_VAR_region: ${{ vars.OCI_REGION }}
+      TF_VAR_ssh_public_key: ${{ vars.OCI_SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidr: ${{ inputs.enable_public_ssh && vars.OCI_SSH_ALLOWED_CIDR || '' }}
+      REQUEST_PUBLIC_SSH: ${{ inputs.enable_public_ssh }}
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_NAMESPACE: ${{ vars.TF_STATE_NAMESPACE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Require infrastructure configuration
+        run: |
+          for name in TF_VAR_tenancy_ocid TF_VAR_compartment_ocid TF_VAR_region TF_VAR_ssh_public_key STATE_BUCKET STATE_NAMESPACE; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing infrastructure Secret/Variable: $name"
+              exit 1
+            fi
+          done
+          if [[ "$REQUEST_PUBLIC_SSH" == true && -z "$TF_VAR_ssh_allowed_cidr" ]]; then
+            echo "::error::Temporary SSH requires OCI_SSH_ALLOWED_CIDR; use an authorized /32."
+            exit 1
+          fi
+      - name: Prepare temporary OCI profile
+        id: auth
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_REGION: ${{ vars.OCI_REGION }}
+        run: bash infra/scripts/configure-oci-auth.sh
+      - name: Initialize native OCI backend with locking
+        run: |
+          terraform -chdir=infra/oci init -input=false -lockfile=readonly \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="namespace=$STATE_NAMESPACE" \
+            -backend-config="region=$TF_VAR_region"
+      - name: Generate saved plan and readable report
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/tfplan"
+          terraform -chdir=infra/oci plan -input=false -no-color -lock-timeout=5m \
+            -out="$RUNNER_TEMP/tfplan/terraform.tfplan" \
+            | tee "$RUNNER_TEMP/tfplan/plan.txt"
+          python3 - <<'PYPLAN'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          directory = Path(os.environ["RUNNER_TEMP"]) / "tfplan"
+          digest = hashlib.sha256((directory / "terraform.tfplan").read_bytes()).hexdigest()
+          metadata = {
+              "commit": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "sha256": digest,
+              "bucket": os.environ["STATE_BUCKET"],
+              "namespace": os.environ["STATE_NAMESPACE"],
+              "region": os.environ["TF_VAR_region"],
+              "ssh_allowed_cidr": os.environ["TF_VAR_ssh_allowed_cidr"],
+          }
+          (directory / "metadata.json").write_text(json.dumps(metadata, indent=2))
+          (directory / "terraform.tfplan.sha256").write_text(digest + "  terraform.tfplan\n")
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+              summary.write("### Plan ready for review\n")
+              summary.write(f"Commit: `{metadata['commit']}`\n\nRun ID: `{metadata['run_id']}`\n\nSHA-256: `{digest}`\n")
+              summary.write("\nDownload and review plan.txt before dispatching apply. Artifacts expire after one day.\n")
+          PYPLAN
+      - name: Upload exact plan for authorized apply
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tfplan/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove temporary OCI credentials
+        if: ${{ always() && steps.auth.outcome == 'success' }}
+        run: rm -f "$HOME/.oci/config" "$HOME/.oci/terraform_api_key.pem"
+
+  apply:
+    name: Apply the explicitly reviewed plan
+    needs: validate
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.operation == 'apply' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: infrastructure
+    permissions:
+      contents: read
+      actions: read
+    env:
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      STATE_NAMESPACE: ${{ vars.TF_STATE_NAMESPACE }}
+      OCI_REGION: ${{ vars.OCI_REGION }}
+      SSH_ALLOWED_CIDR: ${{ inputs.enable_public_ssh && vars.OCI_SSH_ALLOWED_CIDR || '' }}
+      PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Verify source run, workflow, repository and commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYSOURCE'
+          import json
+          import os
+          import re
+          import urllib.request
+          run_id = os.environ["PLAN_RUN_ID"]
+          if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[0-9a-f]{64}", os.environ["PLAN_SHA256"]):
+              raise SystemExit("Apply requires the reviewed plan_run_id and lowercase SHA-256.")
+          repository = os.environ["GITHUB_REPOSITORY"]
+          def api(path):
+              request = urllib.request.Request(
+                  os.environ["GITHUB_API_URL"] + "/repos/" + repository + path,
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"},
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+          run = api("/actions/runs/" + run_id)
+          workflow = api("/actions/workflows/terraform.yml")
+          if not (
+              run["repository"]["full_name"] == repository
+              and run["head_repository"]["full_name"] == repository
+              and run["workflow_id"] == workflow["id"]
+              and run["event"] == "workflow_dispatch"
+              and run["status"] == "completed" and run["conclusion"] == "success"
+              and run["head_branch"] == "master" and run["head_sha"] == os.environ["GITHUB_SHA"]
+          ):
+              raise SystemExit("The approved plan must be a successful run of this workflow on the same master commit.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"artifact=terraform-plan-{run_id}-{run['run_attempt']}\n")
+          PYSOURCE
+      - name: Download the reviewed plan from that run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          run-id: ${{ inputs.plan_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-plan
+      - name: Verify approved hash and backend configuration
+        run: |
+          python3 - <<'PYVERIFY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          directory = Path(os.environ["RUNNER_TEMP"]) / "reviewed-plan"
+          metadata = json.loads((directory / "metadata.json").read_text())
+          digest = hashlib.sha256((directory / "terraform.tfplan").read_bytes()).hexdigest()
+          expected = {
+              "commit": os.environ["GITHUB_SHA"], "run_id": os.environ["PLAN_RUN_ID"],
+              "bucket": os.environ["STATE_BUCKET"], "namespace": os.environ["STATE_NAMESPACE"],
+              "region": os.environ["OCI_REGION"], "ssh_allowed_cidr": os.environ["SSH_ALLOWED_CIDR"],
+          }
+          if digest != os.environ["PLAN_SHA256"] or digest != metadata["sha256"]:
+              raise SystemExit("Plan SHA-256 does not match the explicitly reviewed digest.")
+          # Empty SSH CIDR is valid and means no public SSH rule.
+          if any(metadata.get(key) != value or (key != "ssh_allowed_cidr" and not value) for key, value in expected.items()):
+              raise SystemExit("Plan metadata or infrastructure configuration changed; generate and review a new plan.")
+          PYVERIFY
+      - name: Prepare temporary OCI profile
+        id: auth
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_REGION: ${{ vars.OCI_REGION }}
+        run: bash infra/scripts/configure-oci-auth.sh
+      - name: Initialize native OCI backend with locking
+        run: |
+          terraform -chdir=infra/oci init -input=false -lockfile=readonly \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="namespace=$STATE_NAMESPACE" \
+            -backend-config="region=$OCI_REGION"
+      - name: Apply only the exact saved plan
+        run: terraform -chdir=infra/oci apply -input=false -no-color -lock-timeout=5m "$RUNNER_TEMP/reviewed-plan/terraform.tfplan"
+      - name: Remove temporary OCI credentials
+        if: ${{ always() && steps.auth.outcome == 'success' }}
+        run: rm -f "$HOME/.oci/config" "$HOME/.oci/terraform_api_key.pem"

@@ -114,8 +114,10 @@ stderr. Las migraciones se ejecutan una vez antes de iniciar los procesos WSGI.
 El número de workers debe ajustarse a CPU, memoria y conexiones disponibles.
 
 La entrega de estáticos del administrador, TLS y la configuración del proxy se
-resolverán durante el despliegue. Se incluye integración continua; el despliegue
-productivo, Kubernetes y Terraform quedan para las siguientes fases.
+resolverán durante el despliegue productivo. Se incluye integración continua y
+un [despliegue local en Kubernetes con Kustomize](../k8s/README.md), con sus
+[resultados de verificación](../docs/k8s-evidence/README.md). El despliegue
+productivo y Terraform quedan para las siguientes fases.
 
 ## Docker y Compose
 

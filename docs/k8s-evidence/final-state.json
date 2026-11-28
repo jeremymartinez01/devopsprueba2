@@ -1,0 +1,92 @@
+{
+  "context": "k3d-devops-demo",
+  "namespace": "devsu-local",
+  "django": {
+    "desired": 2,
+    "ready": 2,
+    "image": "devsu-demo:d9b069a154843d1dbf13ab7af6f45c713a200f56",
+    "temporary_node_selector_present": false,
+    "pods": [
+      {
+        "name": "django-854647dc6c-ljbw6",
+        "node": "k3d-devops-demo-server-0",
+        "phase": "Running",
+        "ready": true,
+        "restarts": 0
+      },
+      {
+        "name": "django-854647dc6c-zzxq2",
+        "node": "k3d-devops-demo-agent-0",
+        "phase": "Running",
+        "ready": true,
+        "restarts": 0
+      }
+    ]
+  },
+  "postgres": {
+    "desired": 1,
+    "ready": 1
+  },
+  "pvc": {
+    "name": "data-postgres-0",
+    "phase": "Bound",
+    "storageClass": "local-path",
+    "capacity": {
+      "storage": "2Gi"
+    }
+  },
+  "hpa": {
+    "min": 2,
+    "max": 4,
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-11-27T23:16:30Z",
+          "message": "recommended size matches current size",
+          "reason": "ReadyForNewScale",
+          "status": "True",
+          "type": "AbleToScale"
+        },
+        {
+          "lastTransitionTime": "2026-11-28T00:02:06Z",
+          "message": "the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)",
+          "reason": "ValidMetricFound",
+          "status": "True",
+          "type": "ScalingActive"
+        },
+        {
+          "lastTransitionTime": "2026-11-28T00:03:06Z",
+          "message": "the desired replica count is less than the minimum replica count",
+          "reason": "TooFewReplicas",
+          "status": "True",
+          "type": "ScalingLimited"
+        }
+      ],
+      "currentMetrics": [
+        {
+          "resource": {
+            "current": {
+              "averageUtilization": 7,
+              "averageValue": "7m"
+            },
+            "name": "cpu"
+          },
+          "type": "Resource"
+        }
+      ],
+      "currentReplicas": 2,
+      "desiredReplicas": 2,
+      "lastScaleTime": "2026-11-28T00:00:06Z"
+    }
+  },
+  "ingress": {
+    "class": "traefik",
+    "host": "devsu.local"
+  },
+  "http": {
+    "/health/live/": 200,
+    "/health/ready/": 200,
+    "/api/users/": 200,
+    "/api/users/1/": 200
+  }
+}

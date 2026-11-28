@@ -15,6 +15,20 @@ __MACOSX/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+*.tfvars.json
+*.tfplan
+*.tfplan.*
+backend.hcl
+backend.hcl.json
+crash.log
+crash.*.log
+.oci/
+*.pem
+*.key
+kubeconfig
+kubeconfig-*
+*.kubeconfig
+*.dockerconfigjson
 
 .coverage
 htmlcov/
