@@ -30,7 +30,7 @@ k8s/overlays/cloud/migrations/    Job reutilizado como hook Sync de ArgoCD
 | VCN / subnet regional pública | `10.0.0.0/16` / `10.0.1.0/24`. |
 | Internet Gateway / Route Table | Salida `0.0.0.0/0` al gateway. |
 | Security List | TCP 80/443 público; ICMP tipo 3/código 4; SSH cerrado por defecto. |
-| Compute | Una ARM64 `VM.Standard.A1.Flex`, 2 OCPU y 12 GB RAM. |
+| Compute | Una ARM64 `VM.Standard.A1.Flex`, 2 OCPU y 8 GB RAM inicialmente (configurable hasta 12). |
 | Boot | 50 GB, Balanced 10 VPU/GB; sin discos adicionales. |
 | Sistema operativo | Ubuntu 24.04 compatible con A1; `image_ocid` opcional. |
 | K3s | `v1.35.10+k3s1`, containerd, Traefik, metrics-server y local-path. |
@@ -58,7 +58,9 @@ no desde Terraform, Cloud-init ni outputs.
 
 ## Always Free y permisos
 
-El tamaño es fijo: 2 OCPU, 12 GB y boot de 50 GB. El plan exige la **home region**.
+Se mantienen 2 OCPU y boot de 50 GB. La memoria usa `instance_memory_in_gbs`,
+con default de 8 GB y validación de enteros entre 8 y 12 GB. El plan exige la
+**home region**.
 La gratuidad depende del consumo agregado de toda la tenancy: revisar el cupo
 A1 y los **200 GB compartidos** entre boot/block volumes antes de aprobar. No hay
 NAT Gateway, Load Balancer OCI ni cambio automático a una forma de pago si falta
@@ -158,6 +160,7 @@ OCI_PRIVATE_KEY, OCI_COMPARTMENT_OCID
 | --- | --- |
 | `OCI_REGION` | Home region; el perfil local utiliza `sa-bogota-1`. |
 | `OCI_SSH_PUBLIC_KEY` | Pública OpenSSH de administración, obligatoria. |
+| `OCI_INSTANCE_MEMORY_GBS` | Opcional: `8` por defecto; enteros de 8 a 12. Plan y apply comparan este valor. |
 | `TF_STATE_BUCKET` | Nombre del bucket creado por bootstrap. |
 | `TF_STATE_NAMESPACE` | Namespace Object Storage, necesario para backend. |
 | `OCI_SSH_ALLOWED_CIDR` | **Opcional**. Ausente/vacío conserva SSH cerrado; para apertura temporal puede contener `201.183.52.61/32`. |
@@ -295,3 +298,45 @@ locales si no se han respaldado antes.
 - [Sincronización automática de ArgoCD](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
 - [OCI Console Connection](https://docs.oracle.com/en-us/iaas/Content/Compute/References/serialconsole.htm).
 - [Aprobaciones mediante Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+
+## Recuperar un apply parcial por falta de capacidad A1
+
+`500 Out of host capacity` indica falta de hosts disponibles para esa combinación
+de shape/AD/región. No es evidencia de que un Fault Domain esté fijado. El código
+omite `fault_domain`, por lo que OCI elige automáticamente. La consulta real a
+`sa-bogota-1` devolvió un solo AD; no hay otro AD regional al que cambiar aquí.
+Reducir RAM puede mejorar las opciones de asignación, pero no garantiza capacidad.
+No se implementa fallback a otra shape o región de pago ni un bucle de apply.
+
+Terraform conserva en el backend los recursos que sí creó antes del fallo. No
+eliminarlos, recrearlos, importarlos de nuevo ni volver a usar el plan anterior.
+Con el backend remoto ya inicializado y el perfil `devops`:
+
+```bash
+TF_BIN="$HOME/.local/share/devsu/terraform/1.17.2/terraform"
+"$TF_BIN" -chdir=infra/oci state list
+"$TF_BIN" -chdir=infra/oci plan -lock-timeout=5m \
+  -var-file=terraform.tfvars -out=capacity-retry.tfplan
+"$TF_BIN" -chdir=infra/oci show capacity-retry.tfplan
+```
+
+Para la prueba inicial, `terraform.tfvars` utiliza:
+
+```hcl
+instance_memory_in_gbs = 8
+```
+
+En GitHub, `OCI_INSTANCE_MEMORY_GBS` en `infrastructure` puede omitirse para usar
+8 o configurarse explícitamente a `8`. La memoria forma parte de los metadatos
+comparados entre plan y apply: cambiarla tras aprobar un plan obliga a revisarlo
+de nuevo. Los controles previos de Run ID, SHA-256, repo, workflow, rama, commit y
+configuración del backend permanecen activos.
+
+Después de publicar estos cambios, ejecutar **un nuevo workflow plan**, revisar
+que solo se cree la instancia y usar **su nuevo Run ID y SHA-256** para solicitar
+el apply autorizado. El plan local de revisión no es el artefacto de un run de
+GitHub y no debe asociarse al Run ID del apply fallido. No se ejecutó apply ni
+destroy durante esta revisión.
+
+Referencias: [capacidad OCI](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/troubleshooting-out-of-host-capacity.htm),
+[applies parciales de Terraform](https://developer.hashicorp.com/terraform/tutorials/cli/apply#errors-during-apply).

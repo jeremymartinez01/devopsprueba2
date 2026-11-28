@@ -84,6 +84,7 @@ jobs:
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_compartment_ocid: ${{ secrets.OCI_COMPARTMENT_OCID }}
       TF_VAR_region: ${{ vars.OCI_REGION }}
+      TF_VAR_instance_memory_in_gbs: ${{ vars.OCI_INSTANCE_MEMORY_GBS || '8' }}
       TF_VAR_ssh_public_key: ${{ vars.OCI_SSH_PUBLIC_KEY }}
       TF_VAR_ssh_allowed_cidr: ${{ inputs.enable_public_ssh && vars.OCI_SSH_ALLOWED_CIDR || '' }}
       REQUEST_PUBLIC_SSH: ${{ inputs.enable_public_ssh }}
@@ -148,6 +149,7 @@ jobs:
               "bucket": os.environ["STATE_BUCKET"],
               "namespace": os.environ["STATE_NAMESPACE"],
               "region": os.environ["TF_VAR_region"],
+              "instance_memory_in_gbs": json.loads(os.environ["TF_VAR_instance_memory_in_gbs"]),
               "ssh_allowed_cidr": os.environ["TF_VAR_ssh_allowed_cidr"],
           }
           (directory / "metadata.json").write_text(json.dumps(metadata, indent=2))
@@ -182,6 +184,7 @@ jobs:
       STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       STATE_NAMESPACE: ${{ vars.TF_STATE_NAMESPACE }}
       OCI_REGION: ${{ vars.OCI_REGION }}
+      INSTANCE_MEMORY_GBS: ${{ vars.OCI_INSTANCE_MEMORY_GBS || '8' }}
       SSH_ALLOWED_CIDR: ${{ inputs.enable_public_ssh && vars.OCI_SSH_ALLOWED_CIDR || '' }}
       PLAN_RUN_ID: ${{ inputs.plan_run_id }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
@@ -251,6 +254,7 @@ jobs:
               "commit": os.environ["GITHUB_SHA"], "run_id": os.environ["PLAN_RUN_ID"],
               "bucket": os.environ["STATE_BUCKET"], "namespace": os.environ["STATE_NAMESPACE"],
               "region": os.environ["OCI_REGION"], "ssh_allowed_cidr": os.environ["SSH_ALLOWED_CIDR"],
+              "instance_memory_in_gbs": json.loads(os.environ["INSTANCE_MEMORY_GBS"]),
           }
           if digest != os.environ["PLAN_SHA256"] or digest != metadata["sha256"]:
               raise SystemExit("Plan SHA-256 does not match the explicitly reviewed digest.")

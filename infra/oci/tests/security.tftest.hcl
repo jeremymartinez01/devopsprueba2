@@ -44,7 +44,7 @@ run "free_size_and_restricted_network" {
     condition = (
       oci_core_instance.k3s.shape == "VM.Standard.A1.Flex" &&
       oci_core_instance.k3s.shape_config[0].ocpus == 2 &&
-      oci_core_instance.k3s.shape_config[0].memory_in_gbs == 12 &&
+      oci_core_instance.k3s.shape_config[0].memory_in_gbs == 8 &&
       tonumber(oci_core_instance.k3s.source_details[0].boot_volume_size_in_gbs) == 50 &&
       tonumber(oci_core_instance.k3s.source_details[0].boot_volume_vpus_per_gb) == 10
     )
@@ -94,6 +94,45 @@ run "free_size_and_restricted_network" {
     )
     error_message = "El bootstrap debe proteger Secrets en reposo y el kubeconfig administrativo."
   }
+}
+
+run "allow_memory_within_free_size" {
+  command = plan
+  variables {
+    instance_memory_in_gbs = 12
+  }
+  assert {
+    condition = (
+      oci_core_instance.k3s.shape == "VM.Standard.A1.Flex" &&
+      oci_core_instance.k3s.shape_config[0].ocpus == 2 &&
+      oci_core_instance.k3s.shape_config[0].memory_in_gbs == 12
+    )
+    error_message = "Configurar 12 GB no debe cambiar la forma A1 ni las 2 OCPU."
+  }
+}
+
+run "reject_memory_above_free_size" {
+  command = plan
+  variables {
+    instance_memory_in_gbs = 16
+  }
+  expect_failures = [var.instance_memory_in_gbs]
+}
+
+run "reject_memory_below_supported_size" {
+  command = plan
+  variables {
+    instance_memory_in_gbs = 4
+  }
+  expect_failures = [var.instance_memory_in_gbs]
+}
+
+run "reject_fractional_memory" {
+  command = plan
+  variables {
+    instance_memory_in_gbs = 8.5
+  }
+  expect_failures = [var.instance_memory_in_gbs]
 }
 
 run "temporary_restricted_ssh" {

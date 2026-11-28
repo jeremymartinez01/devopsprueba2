@@ -141,9 +141,10 @@ resource "oci_core_subnet" "public" {
 resource "oci_core_instance" "k3s" {
   compartment_id      = var.compartment_ocid
   availability_domain = local.selected_ad
-  display_name        = "${var.name_prefix}-k3s"
-  shape               = local.shape
-  freeform_tags       = local.tags
+  # fault_domain is intentionally omitted so OCI can select it automatically.
+  display_name  = "${var.name_prefix}-k3s"
+  shape         = local.shape
+  freeform_tags = local.tags
 
   # Avoid retaining orphan boot volumes that consume the shared free quota.
   # An intentional destroy/replacement also deletes the local cluster's data.
@@ -151,7 +152,7 @@ resource "oci_core_instance" "k3s" {
 
   shape_config {
     ocpus         = 2
-    memory_in_gbs = 12
+    memory_in_gbs = var.instance_memory_in_gbs
   }
 
   source_details {

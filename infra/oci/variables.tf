@@ -20,6 +20,22 @@ variable "region" {
   }
 }
 
+variable "instance_memory_in_gbs" {
+  description = "Memoria de la única instancia A1, entre 8 y 12 GB dentro del tamaño acordado; inicialmente 8 GB para probar disponibilidad."
+  type        = number
+  default     = 8
+  nullable    = false
+
+  validation {
+    condition = (
+      var.instance_memory_in_gbs >= 8 &&
+      var.instance_memory_in_gbs <= 12 &&
+      floor(var.instance_memory_in_gbs) == var.instance_memory_in_gbs
+    )
+    error_message = "instance_memory_in_gbs debe ser un número entero entre 8 y 12; no se amplía la cuota Always Free automáticamente."
+  }
+}
+
 variable "ssh_public_key" {
   description = "Clave SSH pública de administración en una sola línea; siempre se instala para permitir acceso privado o recuperación. Nunca usar la privada."
   type        = string

@@ -3,6 +3,8 @@
 tenancy_ocid     = "ocid1.tenancy.oc1..REPLACE_ME"
 compartment_ocid = "ocid1.compartment.oc1..REPLACE_ME"
 region          = "sa-bogota-1" # Replace if your tenancy's home region differs.
+# OCPUs remain fixed at 2. Accepted memory values are integers from 8 to 12 GB.
+instance_memory_in_gbs = 8
 # Install the public key at first boot for private administrative access/recovery.
 ssh_public_key = "ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY deployment"
 # Public SSH is disabled by default. Explicit temporary access is optional.
